@@ -705,7 +705,12 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 	// IPv6 unicast address family (underlay)
 	sb.WriteString(" address-family ipv6 unicast\n")
 	sb.WriteString(fmt.Sprintf("  network %s\n", sw.VtepAddr))
-	if srv6 && !isSpine {
+	// Advertise the locator /64 on every SRv6 switch, spines included.
+	// The locator /64 is what makes the End SID — which lives inside the
+	// locator — reachable fabric-wide. Spines used to advertise only
+	// their VTEP /128, which does not cover the End SID, leaving the
+	// spine's own End SID unreachable from the leaves (issue #49).
+	if srv6 {
 		sb.WriteString(fmt.Sprintf("  network %s\n", topo.LocatorPrefixForASN(sw.ASN)))
 	}
 	sb.WriteString("  redistribute connected route-map HOST-SUBNETS\n")

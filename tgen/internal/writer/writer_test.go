@@ -314,6 +314,11 @@ func TestSRv6_FRRConfig(t *testing.T) {
 	if !strings.Contains(spineCfg, "address-family ipv4 vpn") {
 		t.Error("spine1 should contain 'address-family ipv4 vpn' (for VPN relay)")
 	}
+	// The spine advertises its locator /64 like every leaf, so its End
+	// SID (inside the locator) is reachable from the leaves (issue #49).
+	if !strings.Contains(spineCfg, "network fd00:0:0:fde8::/64") {
+		t.Error("spine1 missing 'network fd00:0:0:fde8::/64' (locator /64 in BGP)")
+	}
 	if !strings.Contains(spineCfg, "next-hop-self") {
 		t.Error("spine1 should have 'next-hop-self' in ipv4 vpn AF (for relay)")
 	}
