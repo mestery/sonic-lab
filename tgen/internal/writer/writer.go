@@ -758,6 +758,15 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 	if srv6 && !isSpine {
 		sb.WriteString(fmt.Sprintf("router bgp %d vrf Vrf100\n", sw.ASN))
 		sb.WriteString(" !\n")
+		// Pin a static router-id. FRR derives this instance's router-id
+		// dynamically from received VPN routes, and that update path can
+		// rewrite the instance while routes are still converging, leaving
+		// the L3VPN import/export broken (issue #49). A fixed router-id
+		// keeps the instance stable. The value is the switch's overlay
+		// IPv4 address: deterministic and unique per ASN, and valid here
+		// because this instance is IPv4 — the global BGP instance is
+		// IPv6-only and must not carry a router-id.
+		sb.WriteString(fmt.Sprintf(" bgp router-id %s\n", strings.TrimSuffix(sw.OverlayIPv4, "/24")))
 		sb.WriteString(" address-family ipv4 unicast\n")
 		sb.WriteString("  redistribute connected\n")
 		sb.WriteString("  sid vpn export auto\n")

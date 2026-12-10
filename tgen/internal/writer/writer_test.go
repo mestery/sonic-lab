@@ -305,6 +305,11 @@ func TestSRv6_FRRConfig(t *testing.T) {
 	if strings.Contains(spineCfg, "vrf Vrf100") {
 		t.Error("spine1 should not contain 'vrf Vrf100'")
 	}
+	// The spine has no VRF BGP instance; a router-id belongs only to the
+	// per-VRF instances (the global instance is IPv6-only).
+	if strings.Contains(spineCfg, "bgp router-id") {
+		t.Error("spine1 should not contain 'bgp router-id'")
+	}
 	// Spines relay L3VPN between leaves
 	if !strings.Contains(spineCfg, "address-family ipv4 vpn") {
 		t.Error("spine1 should contain 'address-family ipv4 vpn' (for VPN relay)")
@@ -367,6 +372,12 @@ func TestSRv6_FRRConfig(t *testing.T) {
 	if !strings.Contains(cfg, "router bgp 65100 vrf Vrf100") {
 		t.Error("leaf1 missing 'router bgp 65100 vrf Vrf100'")
 	}
+	// Static router-id pins the VRF instance against FRR's dynamic
+	// router-id updates (issue #49). OverlayIPv4 for ASN 65100 is
+	// 192.168.101.1/24.
+	if !strings.Contains(cfg, "bgp router-id 192.168.101.1") {
+		t.Error("leaf1 missing static 'bgp router-id 192.168.101.1' in VRF instance")
+	}
 }
 
 func TestSRv6_SharedRT(t *testing.T) {
@@ -390,6 +401,12 @@ func TestSRv6_SharedRT(t *testing.T) {
 		}
 		if !strings.Contains(cfg, fmt.Sprintf("rd vpn export %d:100", sw.ASN)) {
 			t.Errorf("%s: missing per-ASN route-distinguisher 'rd vpn export %d:100'", sw.Name, sw.ASN)
+		}
+		// Every non-spine gets a distinct static VRF router-id derived
+		// from its overlay IPv4 address (issue #49).
+		wantRID := strings.TrimSuffix(sw.OverlayIPv4, "/24")
+		if !strings.Contains(cfg, "bgp router-id "+wantRID) {
+			t.Errorf("%s: missing static 'bgp router-id %s' in VRF instance", sw.Name, wantRID)
 		}
 	}
 }
