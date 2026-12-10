@@ -340,6 +340,21 @@ func (w *Writer) writeEntryScript() error {
 
 	echo "vnet ready"
 
+	# SRv6/VRF prerequisites. These must be set before SONiC starts: the
+	# kernel rejects the seg6local End.DT4 route's vrftable attribute with
+	# EPERM unless net.vrf.strict_mode=1, and zebra installs that route
+	# while loading the FRR config. Also force rp_filter=0: where the
+	# netns default is rp_filter=2 (e.g. some colima VMs), reverse path
+	# filtering drops SRv6-decapsulated VPN packets. New interfaces
+	# inherit default=0; sweep the ones that already exist. See issue #49.
+	sysctl -w net.vrf.strict_mode=1 2>/dev/null || true
+	sysctl -w net.ipv4.conf.all.rp_filter=0 2>/dev/null || true
+	sysctl -w net.ipv4.conf.default.rp_filter=0 2>/dev/null || true
+	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do
+	echo 0 > "$f" 2>/dev/null || true
+	done
+	echo "Set net.vrf.strict_mode=1 and rp_filter=0"
+
 	# Disable IPv6 on the raw data-plane veths (eth1, eth2, ...). Each
 	# front-panel port is a veth (ethN, wired by webmesh) that syncd's
 	# vslib relays to a tap (EthernetN), and only the tap should run an

@@ -636,6 +636,47 @@ func TestEntryScript_DisablesIPv6OnDataVeths(t *testing.T) {
 	}
 }
 
+// TestEntryScript_VRFPrereqSysctls pins the fix for issue #49: kernel 6.x
+// rejects the seg6local End.DT4 route's vrftable attribute with EPERM unless
+// net.vrf.strict_mode=1 is set before the VRF device is created and FRR loads
+// config, and rp_filter=2 (the default in some netns, e.g. colima VMs) drops
+// SRv6-decapsulated VPN packets. Both must be set before supervisord starts.
+func TestEntryScript_VRFPrereqSysctls(t *testing.T) {
+	tt := mustGenerate(t, topo.Options{Spines: 1, Leaves: 1, SRv6: true})
+	dir := t.TempDir()
+	w := New(dir, tt)
+
+	if err := w.writeEntryScript(); err != nil {
+		t.Fatalf("writeEntryScript error: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "sonic_entry.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(data)
+
+	for _, want := range []string{
+		"sysctl -w net.vrf.strict_mode=1",
+		"sysctl -w net.ipv4.conf.all.rp_filter=0",
+		"sysctl -w net.ipv4.conf.default.rp_filter=0",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("entry script missing %q", want)
+		}
+	}
+	if !strings.Contains(script, "/proc/sys/net/ipv4/conf/*/rp_filter") {
+		t.Error("entry script must sweep existing interfaces for rp_filter")
+	}
+
+	// Must run before supervisord starts SONiC — and thus before the
+	// kernel VRF device is created and before FRR loads config.
+	sysIdx := strings.Index(script, "net.vrf.strict_mode=1")
+	supIdx := strings.Index(script, "/usr/local/bin/supervisord")
+	if sysIdx < 0 || supIdx < 0 || sysIdx > supIdx {
+		t.Error("strict_mode/rp_filter must be set before supervisord starts")
+	}
+}
+
 func TestSRv6_EntryScript(t *testing.T) {
 	tt := mustGenerate(t, topo.Options{Spines: 1, Leaves: 1, SRv6: true})
 	dir := t.TempDir()
