@@ -66,6 +66,12 @@ func TestGenerateFRRConfig_SpineLeaf(t *testing.T) {
 		t.Errorf("spine1 config missing 'hostname spine1'")
 	}
 
+	// FRR notifications must be mirrored to syslog for observability
+	// (issue #49).
+	if !strings.Contains(cfg, "log syslog notifications") {
+		t.Errorf("spine1 config missing 'log syslog notifications'")
+	}
+
 	// Should contain the router bgp statement with correct ASN
 	if !strings.Contains(cfg, "router bgp 65000") {
 		t.Errorf("spine1 config missing 'router bgp 65000'")

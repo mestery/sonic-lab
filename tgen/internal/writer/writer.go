@@ -622,6 +622,12 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 	sb.WriteString("!\n")
 	sb.WriteString("frr defaults traditional\n")
 	sb.WriteString(fmt.Sprintf("hostname %s\n", sw.Name))
+	// Mirror FRR notifications (peer state changes, config load errors,
+	// SRv6/VRF events) to syslog so they land in /var/log/syslog inside
+	// the container. Without this they only go to the daemon's stderr,
+	// which makes debugging a lab that never comes up much harder
+	// (issue #49).
+	sb.WriteString("log syslog notifications\n")
 	sb.WriteString("!\n")
 
 	// VRF definition (SRv6 leaves/nodes only — spines are VRF-less transit).
