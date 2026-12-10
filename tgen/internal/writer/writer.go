@@ -862,19 +862,21 @@ func (w *Writer) writeSRv6Routes() error {
 
 		// Seg6 routes to every remote non-spine switch's overlay prefix.
 		// Each route: dest = remote overlay /64, SRH = [remote End SID].
-		// The outer dst (remote SID) falls within the remote locator /64
-		// advertised via BGP; seg6_output_core() re-runs ip6_route_output
-		// on the encapsulated header with flowi6.oif = 0, so the packet is
-		// forwarded by that lookup (BGP ECMP nexthops included) rather than
-		// by the device named below. Verified on Linux 6.8: identical
+		//
+		// The device clause is mandatory: the kernel rejects an IPv6 route
+		// that has neither a gateway nor an output device ("RTNETLINK
+		// answers: No such device"), and a seg6 encap route has no
+		// gateway. Beyond satisfying that check, the named device does
+		// not affect forwarding: the outer dst (remote SID) falls within
+		// the remote locator /64 advertised via BGP, and seg6_output_core()
+		// re-runs ip6_route_output on the encapsulated header with
+		// flowi6.oif = 0, so the outer packet — its forwarding and its
+		// source address, which is chosen from that lookup's device — are
+		// determined by that lookup (BGP ECMP nexthops included), not by
+		// the device named here. Verified on Linux 6.8: identical
 		// encapsulated traffic reaches the peer with "dev Loopback0" and
 		// with the transit interface.
 		//
-		// A device clause is mandatory here — iproute2 rejects a seg6 encap
-		// route without one ("RTNETLINK answers: No such device"). It is
-		// not purely cosmetic though: it also steers outer-source-address
-		// selection (dev Loopback0 yields the End SID as outer src, an
-		// egress interface yields that interface's underlay address).
 		// Loopback0 is used because the generator cannot name a unique
 		// transit interface per prefix in ring/spine-leaf topologies, where
 		// a remote prefix is reachable over several uplinks.
