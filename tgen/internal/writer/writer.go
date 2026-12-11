@@ -350,6 +350,14 @@ func (w *Writer) writeEntryScript() error {
 	# decapsulated VPN packets are dropped. New interfaces inherit
 	# default=0; sweep the ones that already exist. See issue #49.
 	sysctl -w net.vrf.strict_mode=1 2>/dev/null || true
+	# Read the value back: net.vrf.strict_mode only exists once the vrf
+	# module is loaded, so the write above can fail silently on a fresh
+	# boot (2>/dev/null || true hides it). Warn loudly instead of letting
+	# the summary line below claim success while End.DT4 routes will hit
+	# EPERM (issue #49).
+	if [ "$(cat /proc/sys/net/vrf/strict_mode 2>/dev/null)" != 1 ]; then
+	echo "WARNING: net.vrf.strict_mode is not 1; End.DT4 vrftable routes may fail with EPERM (issue #49)"
+	fi
 	sysctl -w net.ipv4.conf.all.rp_filter=0 2>/dev/null || true
 	sysctl -w net.ipv4.conf.default.rp_filter=0 2>/dev/null || true
 	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do
