@@ -249,8 +249,12 @@ jobs:
           #    pinned to the sender's overlay /64 host address so the reply
           #    must find its return seg6 route too. Retried as a matrix for
           #    up to ~5 min: after BGP converges the learned locator routes
-          #    still need a moment to reach every leaf's FIB.
+          #    still need a moment to reach every leaf's FIB. Duplicate
+          #    replies (DUP!) mean the overlay delivers packets more than
+          #    once — they never resolve by retrying, so abort immediately
+          #    (same guard verify-hosts.sh applies to the IPv4 host pairs).
           pingok=0
+          dup=0
           for i in $(seq 1 40); do
             pingok=1
             for f in "$DIR"/srv6/*.routes; do
@@ -260,17 +264,23 @@ jobs:
               src=$(grep "Overlay prefix:" "$f" | awk '{print $NF}' | sed 's#/64##')
               # Destinations = every leaf's overlay prefix except the sender's own.
               for dst in $(grep -h "Overlay prefix:" "$DIR"/srv6/leaf*.routes | awk '{print $NF}' | sed 's#/64##' | grep -v "^${src}\$"); do
-                docker exec "sonic-$s" ping -6 -c 3 -W 2 -I "${src}1" "${dst}1" >/dev/null 2>&1 || pingok=0
+                out=$(docker exec "sonic-$s" ping -6 -c 3 -W 2 -I "${src}1" "${dst}1" 2>&1) || pingok=0
+                if echo "$out" | grep -q 'DUP!'; then
+                  echo "FAIL: sonic-$s -> ${dst}1: duplicate replies"
+                  echo "$out" | grep 'DUP!'
+                  dup=1
+                fi
               done
             done
+            [ "$dup" -eq 1 ] && break
             [ "$pingok" -eq 1 ] && break
             sleep 5
           done
 
-          if [ "$fail" -eq 0 ] && [ "$pingok" -eq 1 ]; then
-            echo "SRv6 overlay verified: routes installed and all cross-leaf pings pass."
+          if [ "$fail" -eq 0 ] && [ "$pingok" -eq 1 ] && [ "$dup" -eq 0 ]; then
+            echo "SRv6 overlay verified: routes installed, all cross-leaf pings pass, no duplicate replies."
           else
-            echo "FAIL: SRv6 overlay check failed (fail=$fail pingok=$pingok)"
+            echo "FAIL: SRv6 overlay check failed (fail=$fail pingok=$pingok dup=$dup)"
             exit 1
           fi
 

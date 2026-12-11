@@ -215,7 +215,8 @@ unnumbered underlay. The address scheme is:
 
 | Purpose | Prefix | Interface |
 |---------|--------|-----------|
-| VTEP (End SID) | `fd00:0:0:<asn>::1/128` | Loopback0 |
+| VTEP | `fd00:0:0:<asn>::1/128` | Loopback0 |
+| End SID | `fd00:0:0:<asn>::100/128` | Loopback0 |
 | Locator | `fd00:0:0:<asn>::/64` | Loopback0 |
 | Overlay service | `2001:db8:<asn>::/64` | Loopback0 |
 
@@ -238,13 +239,16 @@ Per-switch artifacts:
      `sonic_entry.sh`.)
   3. Programs a seg6 kernel route for each remote switch's overlay prefix:
      ```
-     ip -6 route add <remote-overlay>/64 encap seg6 mode encap segs <remote-sid>
+     ip -6 route replace <remote-overlay>/64 encap seg6 mode encap segs <remote-sid> dev Loopback0
      ```
      The single-segment SRH (remote End SID) causes the kernel to encapsulate
      the packet with an outer IPv6 header destined to the remote End SID. The
      BGP underlay routes the outer packet (resolving the SID via the remote
      locator `/64`); the remote switch decapsulates and delivers the inner
-     packet to its own overlay address.
+     packet to its own overlay address. The `dev Loopback0` clause is
+     mandatory — the kernel rejects a seg6 encap route without an output
+     device — but it does not affect forwarding: the encapsulated packet is
+     forwarded by its own route lookup, not by the named device.
 
 The routes file is mounted at `/srv6.routes` (read-only) and executed by
 `sonic_entry.sh` after the FRR config loads.

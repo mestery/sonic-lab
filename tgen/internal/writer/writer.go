@@ -340,6 +340,58 @@ func (w *Writer) writeEntryScript() error {
 
 	echo "vnet ready"
 
+	# SRv6/VRF prerequisites. These must be set before SONiC starts: the
+	# kernel rejects the seg6local End.DT4 route's vrftable attribute with
+	# EPERM unless net.vrf.strict_mode=1, and zebra installs that route
+	# while loading the FRR config. Also force rp_filter=0: the SRv6 decap
+	# path is reverse-path-filtered against the VRF device, which SONiC
+	# creates after this sweep and which inherits conf.default — so where
+	# the netns default is rp_filter=2 (e.g. some colima VMs) the
+	# decapsulated VPN packets are dropped. New interfaces inherit
+	# default=0; sweep the ones that already exist. See issue #49.
+	#
+	# Not gated on SRv6: the entry script is one template, and the
+	# settings are inert outside SRv6 labs. strict_mode's only
+	# observable effect is refusing a second VRF on an in-use routing
+	# table (EBUSY), and a lab defines at most one VRF (Vrf100, SRv6
+	# leaves only); and the data-veth reset below restores the
+	# pre-sweep rp_filter drop on ethN, so non-SRv6 data-plane
+	# forwarding is unchanged from before this block existed (eth0 is
+	# management-only, not a forwarding path).
+	sysctl -w net.vrf.strict_mode=1 2>/dev/null || true
+	# Read the value back: net.vrf.strict_mode only exists once the vrf
+	# module is loaded, so the write above can fail silently on a fresh
+	# boot (2>/dev/null || true hides it). Warn loudly instead of letting
+	# the summary line below claim success while End.DT4 routes will hit
+	# EPERM (issue #49). The value is re-asserted after Vrf100 is
+	# instantiated, below, in case the module loads late.
+	if [ "$(cat /proc/sys/net/vrf/strict_mode 2>/dev/null)" != 1 ]; then
+	echo "WARNING: net.vrf.strict_mode is not 1; End.DT4 vrftable routes may fail with EPERM (issue #49)"
+	fi
+	sysctl -w net.ipv4.conf.all.rp_filter=0 2>/dev/null || true
+	sysctl -w net.ipv4.conf.default.rp_filter=0 2>/dev/null || true
+	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do
+	{ echo 0 > "$f"; } 2>/dev/null || true
+	done
+
+	# Put the data-plane veths back to rp_filter=2. Each front-panel port is
+	# a veth (ethN) that vslib relays to a tap (EthernetN), and the kernel
+	# sees every packet on both. The tap carries the port's IP, so its copy
+	# passes reverse-path filtering by device match; ethN has no address, so
+	# rp_filter — the kernel uses max(conf.all, per-interface) — is what
+	# drops the raw ethN copy: the IPv4 twin of the #45 double delivery.
+	# Leaving ethN at 0 makes the kernel accept and forward both copies, and
+	# the duplicates multiply hop by hop. rp_filter=2 still drops them
+	# (no_addr -> last_resort), while taps, VRFs and the SRv6 decap path
+	# stay at 0. eth0 is Docker management and is left alone. See issues
+	# #45 and #49.
+	for dev in /sys/class/net/eth*; do
+	iface=$(basename "$dev")
+	[ "$iface" = "eth0" ] && continue
+	sysctl -qw "net.ipv4.conf.$iface.rp_filter=2" 2>/dev/null || echo "WARNING: could not set rp_filter on $iface"
+	done
+	echo "Set net.vrf.strict_mode=1, rp_filter=0 (data veths back to 2)"
+
 	# Disable IPv6 on the raw data-plane veths (eth1, eth2, ...). Each
 	# front-panel port is a veth (ethN, wired by webmesh) that syncd's
 	# vslib relays to a tap (EthernetN), and only the tap should run an
@@ -474,6 +526,18 @@ func (w *Writer) writeEntryScript() error {
 	sleep 1
 	done
 
+	# Re-assert strict_mode now that Vrf100 exists: the net.vrf sysctl
+	# only exists once the vrf kernel module is loaded, and on a fresh
+	# host the module loads only when the VRF device is instantiated,
+	# after the early write at the top of this script already failed.
+	# Zebra may have already attempted the End.DT4 route by now, so
+	# this is best-effort, but strictly better than only warning.
+	# See issue #49.
+	sysctl -w net.vrf.strict_mode=1 2>/dev/null || true
+	if [ "$(cat /proc/sys/net/vrf/strict_mode 2>/dev/null)" != 1 ]; then
+	echo "WARNING: net.vrf.strict_mode is not 1; End.DT4 vrftable routes may fail with EPERM (issue #49)"
+	fi
+
 	# Clean up any stale loopback config from previous attempts
 	config interface vrf unbind Loopback100 2>/dev/null || true
 	config loopback del Loopback100 2>/dev/null || true
@@ -607,6 +671,12 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 	sb.WriteString("!\n")
 	sb.WriteString("frr defaults traditional\n")
 	sb.WriteString(fmt.Sprintf("hostname %s\n", sw.Name))
+	// Mirror FRR notifications (peer state changes, config load errors,
+	// SRv6/VRF events) to syslog so they land in /var/log/syslog inside
+	// the container. Without this they only go to the daemon's stderr,
+	// which makes debugging a lab that never comes up much harder
+	// (issue #49).
+	sb.WriteString("log syslog notifications\n")
 	sb.WriteString("!\n")
 
 	// VRF definition (SRv6 leaves/nodes only — spines are VRF-less transit).
@@ -690,7 +760,12 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 	// IPv6 unicast address family (underlay)
 	sb.WriteString(" address-family ipv6 unicast\n")
 	sb.WriteString(fmt.Sprintf("  network %s\n", sw.VtepAddr))
-	if srv6 && !isSpine {
+	// Advertise the locator /64 on every SRv6 switch, spines included.
+	// The locator /64 is what makes the End SID — which lives inside the
+	// locator — reachable fabric-wide. Spines used to advertise only
+	// their VTEP /128, which does not cover the End SID, leaving the
+	// spine's own End SID unreachable from the leaves (issue #49).
+	if srv6 {
 		sb.WriteString(fmt.Sprintf("  network %s\n", topo.LocatorPrefixForASN(sw.ASN)))
 	}
 	sb.WriteString("  redistribute connected route-map HOST-SUBNETS\n")
@@ -743,6 +818,17 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 	if srv6 && !isSpine {
 		sb.WriteString(fmt.Sprintf("router bgp %d vrf Vrf100\n", sw.ASN))
 		sb.WriteString(" !\n")
+		// Pin a static router-id. FRR derives this instance's router-id
+		// dynamically from received VPN routes, and that update path can
+		// rewrite the instance while routes are still converging, leaving
+		// the L3VPN import/export broken (issue #49). A fixed router-id
+		// keeps the instance stable. The value is the switch's overlay
+		// IPv4 host address — derived from the ASN, so no parsing of
+		// sw.OverlayIPv4 — and distinct across the generator's ASN
+		// range (see OverlayIPv4HostForASN for the modulo-255 caveat).
+		// Valid here because this instance is IPv4: the global BGP
+		// instance is IPv6-only and must not carry a router-id.
+		sb.WriteString(fmt.Sprintf(" bgp router-id %s\n", topo.OverlayIPv4HostForASN(sw.ASN)))
 		sb.WriteString(" address-family ipv4 unicast\n")
 		sb.WriteString("  redistribute connected\n")
 		sb.WriteString("  sid vpn export auto\n")
@@ -827,19 +913,29 @@ func (w *Writer) writeSRv6Routes() error {
 
 		// Seg6 routes to every remote non-spine switch's overlay prefix.
 		// Each route: dest = remote overlay /64, SRH = [remote End SID].
-		// The outer dst (remote SID) falls within the remote locator /64
-		// advertised via BGP; seg6_output_core() re-runs ip6_route_output
-		// on the encapsulated header with flowi6.oif = 0, so the packet is
-		// forwarded by that lookup (BGP ECMP nexthops included) rather than
-		// by the device named below. Verified on Linux 6.8: identical
-		// encapsulated traffic reaches the peer with "dev Loopback0" and
-		// with the transit interface.
 		//
-		// A device clause is mandatory here — iproute2 rejects a seg6 encap
-		// route without one ("RTNETLINK answers: No such device"). It is
-		// not purely cosmetic though: it also steers outer-source-address
-		// selection (dev Loopback0 yields the End SID as outer src, an
-		// egress interface yields that interface's underlay address).
+		// The device clause is mandatory: the kernel rejects an IPv6 route
+		// that has neither a gateway nor an output device ("RTNETLINK
+		// answers: No such device"), and a seg6 encap route has no
+		// gateway. The named device does influence the outer source
+		// address: seg6_output_core() runs seg6_do_srh() before it re-runs
+		// the lookup, and seg6_do_srh_encap() picks the source with
+		// set_tun_src() from the device of this route's dst
+		// (skb_dst(skb)->dev) — Loopback0 here — so the outer packet is
+		// sourced from the switch's BGP-advertised VTEP address. The
+		// re-lookup decides only the forwarding path: the outer dst
+		// (remote SID) falls within the remote locator /64 advertised via
+		// BGP, and seg6_output_core() re-runs ip6_route_output on the
+		// encapsulated header with flowi6.oif = 0, so the path (BGP ECMP
+		// nexthops included) comes from that lookup, not from the device
+		// named here. Verified on Linux 6.8: identical encapsulated
+		// traffic reaches the peer with "dev Loopback0" and with the
+		// transit interface — forwarding is unaffected either way. The
+		// lab's transit interfaces carry no global address; naming a
+		// device that does would let an address on it win source
+		// selection (RFC 6724 rule 5, "prefer outgoing interface";
+		// the kernel's IPV6_SADDR_RULE_OIF), so keep Loopback0.
+		//
 		// Loopback0 is used because the generator cannot name a unique
 		// transit interface per prefix in ring/spine-leaf topologies, where
 		// a remote prefix is reachable over several uplinks.

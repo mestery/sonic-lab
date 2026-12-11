@@ -66,6 +66,12 @@ func TestGenerateFRRConfig_SpineLeaf(t *testing.T) {
 		t.Errorf("spine1 config missing 'hostname spine1'")
 	}
 
+	// FRR notifications must be mirrored to syslog for observability
+	// (issue #49).
+	if !strings.Contains(cfg, "log syslog notifications") {
+		t.Errorf("spine1 config missing 'log syslog notifications'")
+	}
+
 	// Should contain the router bgp statement with correct ASN
 	if !strings.Contains(cfg, "router bgp 65000") {
 		t.Errorf("spine1 config missing 'router bgp 65000'")
@@ -305,9 +311,19 @@ func TestSRv6_FRRConfig(t *testing.T) {
 	if strings.Contains(spineCfg, "vrf Vrf100") {
 		t.Error("spine1 should not contain 'vrf Vrf100'")
 	}
+	// The spine has no VRF BGP instance; a router-id belongs only to the
+	// per-VRF instances (the global instance is IPv6-only).
+	if strings.Contains(spineCfg, "bgp router-id") {
+		t.Error("spine1 should not contain 'bgp router-id'")
+	}
 	// Spines relay L3VPN between leaves
 	if !strings.Contains(spineCfg, "address-family ipv4 vpn") {
 		t.Error("spine1 should contain 'address-family ipv4 vpn' (for VPN relay)")
+	}
+	// The spine advertises its locator /64 like every leaf, so its End
+	// SID (inside the locator) is reachable from the leaves (issue #49).
+	if !strings.Contains(spineCfg, "network fd00:0:0:fde8::/64") {
+		t.Error("spine1 missing 'network fd00:0:0:fde8::/64' (locator /64 in BGP)")
 	}
 	if !strings.Contains(spineCfg, "next-hop-self") {
 		t.Error("spine1 should have 'next-hop-self' in ipv4 vpn AF (for relay)")
@@ -367,6 +383,12 @@ func TestSRv6_FRRConfig(t *testing.T) {
 	if !strings.Contains(cfg, "router bgp 65100 vrf Vrf100") {
 		t.Error("leaf1 missing 'router bgp 65100 vrf Vrf100'")
 	}
+	// Static router-id pins the VRF instance against FRR's dynamic
+	// router-id updates (issue #49). OverlayIPv4 for ASN 65100 is
+	// 192.168.101.1/24.
+	if !strings.Contains(cfg, "bgp router-id 192.168.101.1") {
+		t.Error("leaf1 missing static 'bgp router-id 192.168.101.1' in VRF instance")
+	}
 }
 
 func TestSRv6_SharedRT(t *testing.T) {
@@ -390,6 +412,12 @@ func TestSRv6_SharedRT(t *testing.T) {
 		}
 		if !strings.Contains(cfg, fmt.Sprintf("rd vpn export %d:100", sw.ASN)) {
 			t.Errorf("%s: missing per-ASN route-distinguisher 'rd vpn export %d:100'", sw.Name, sw.ASN)
+		}
+		// Every non-spine gets a distinct static VRF router-id derived
+		// from its ASN (issue #49).
+		wantRID := topo.OverlayIPv4HostForASN(sw.ASN)
+		if !strings.Contains(cfg, "bgp router-id "+wantRID) {
+			t.Errorf("%s: missing static 'bgp router-id %s' in VRF instance", sw.Name, wantRID)
 		}
 	}
 }
@@ -633,6 +661,77 @@ func TestEntryScript_DisablesIPv6OnDataVeths(t *testing.T) {
 	// Must run before supervisord starts syncd/bgpd.
 	if supIdx := strings.Index(script, "/usr/local/bin/supervisord"); supIdx < 0 || disableIdx > supIdx {
 		t.Error("IPv6 must be disabled on ethN before supervisord starts")
+	}
+}
+
+// TestEntryScript_VRFPrereqSysctls pins the fix for issue #49: kernel 6.x
+// rejects the seg6local End.DT4 route's vrftable attribute with EPERM unless
+// net.vrf.strict_mode=1 is set before the VRF device is created and FRR loads
+// config, and rp_filter=2 (the default in some netns, e.g. colima VMs) drops
+// SRv6-decapsulated VPN packets. Both must be set before supervisord starts;
+// since the vrf module may load only once the VRF device is instantiated,
+// strict_mode is re-asserted after the Vrf100 wait loop.
+func TestEntryScript_VRFPrereqSysctls(t *testing.T) {
+	tt := mustGenerate(t, topo.Options{Spines: 1, Leaves: 1, SRv6: true})
+	dir := t.TempDir()
+	w := New(dir, tt)
+
+	if err := w.writeEntryScript(); err != nil {
+		t.Fatalf("writeEntryScript error: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "sonic_entry.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(data)
+
+	for _, want := range []string{
+		"sysctl -w net.vrf.strict_mode=1",
+		"sysctl -w net.ipv4.conf.all.rp_filter=0",
+		"sysctl -w net.ipv4.conf.default.rp_filter=0",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("entry script missing %q", want)
+		}
+	}
+	if !strings.Contains(script, "/proc/sys/net/ipv4/conf/*/rp_filter") {
+		t.Error("entry script must sweep existing interfaces for rp_filter")
+	}
+
+	// The data veths must keep rp_filter on: the raw ethN copy of every
+	// front-panel packet has to be dropped by reverse-path filtering (the
+	// IPv4 twin of #45's double delivery). The reset must run after the
+	// rp_filter=0 sweep, or the sweep would undo it.
+	resetIdx := strings.Index(script, "net.ipv4.conf.$iface.rp_filter=2")
+	sweepIdx := strings.Index(script, "/proc/sys/net/ipv4/conf/*/rp_filter")
+	if resetIdx < 0 {
+		t.Error("entry script must re-set rp_filter=2 on data-plane veths")
+	} else if sweepIdx < 0 || resetIdx < sweepIdx {
+		t.Error("data-veth rp_filter reset must come after the rp_filter=0 sweep")
+	}
+
+	// Must run before supervisord starts SONiC — and thus before the
+	// kernel VRF device is created and before FRR loads config. Search
+	// for the full command: the bare "net.vrf.strict_mode=1" also
+	// appears in the comment above it, which would make this check
+	// pass no matter where the command sits.
+	sysIdx := strings.Index(script, "sysctl -w net.vrf.strict_mode=1")
+	supIdx := strings.Index(script, "/usr/local/bin/supervisord")
+	if sysIdx < 0 || supIdx < 0 || sysIdx > supIdx {
+		t.Error("strict_mode/rp_filter must be set before supervisord starts")
+	}
+
+	// The vrf module (and thus /proc/sys/net/vrf) only exists once the
+	// VRF device is instantiated, so the early write can fail on a fresh
+	// host. strict_mode must be re-asserted after the Vrf100 wait loop,
+	// where the module is provably loaded.
+	loopIdx := strings.Index(script, "Waiting for Linux kernel to instantiate Vrf100")
+	lastSysIdx := strings.LastIndex(script, "sysctl -w net.vrf.strict_mode=1")
+	if loopIdx < 0 {
+		t.Fatal("entry script missing Vrf100 wait loop")
+	}
+	if lastSysIdx < loopIdx {
+		t.Error("strict_mode must be re-asserted after the Vrf100 wait loop")
 	}
 }
 
