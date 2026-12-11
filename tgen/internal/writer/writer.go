@@ -363,7 +363,8 @@ func (w *Writer) writeEntryScript() error {
 	# module is loaded, so the write above can fail silently on a fresh
 	# boot (2>/dev/null || true hides it). Warn loudly instead of letting
 	# the summary line below claim success while End.DT4 routes will hit
-	# EPERM (issue #49).
+	# EPERM (issue #49). The value is re-asserted after Vrf100 is
+	# instantiated, below, in case the module loads late.
 	if [ "$(cat /proc/sys/net/vrf/strict_mode 2>/dev/null)" != 1 ]; then
 	echo "WARNING: net.vrf.strict_mode is not 1; End.DT4 vrftable routes may fail with EPERM (issue #49)"
 	fi
@@ -524,6 +525,18 @@ func (w *Writer) writeEntryScript() error {
 	fi
 	sleep 1
 	done
+
+	# Re-assert strict_mode now that Vrf100 exists: the net.vrf sysctl
+	# only exists once the vrf kernel module is loaded, and on a fresh
+	# host the module loads only when the VRF device is instantiated,
+	# after the early write at the top of this script already failed.
+	# Zebra may have already attempted the End.DT4 route by now, so
+	# this is best-effort, but strictly better than only warning.
+	# See issue #49.
+	sysctl -w net.vrf.strict_mode=1 2>/dev/null || true
+	if [ "$(cat /proc/sys/net/vrf/strict_mode 2>/dev/null)" != 1 ]; then
+	echo "WARNING: net.vrf.strict_mode is not 1; End.DT4 vrftable routes may fail with EPERM (issue #49)"
+	fi
 
 	# Clean up any stale loopback config from previous attempts
 	config interface vrf unbind Loopback100 2>/dev/null || true
@@ -919,8 +932,9 @@ func (w *Writer) writeSRv6Routes() error {
 		// traffic reaches the peer with "dev Loopback0" and with the
 		// transit interface — forwarding is unaffected either way. The
 		// lab's transit interfaces carry no global address; naming a
-		// device that does would let it win source selection
-		// (IPV6_PREFER_SRC_PUBLIC), so keep Loopback0.
+		// device that does would let an address on it win source
+		// selection (RFC 6724 rule 5, "prefer outgoing interface";
+		// the kernel's IPV6_SADDR_RULE_OIF), so keep Loopback0.
 		//
 		// Loopback0 is used because the generator cannot name a unique
 		// transit interface per prefix in ring/spine-leaf topologies, where

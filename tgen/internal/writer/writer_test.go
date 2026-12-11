@@ -668,7 +668,9 @@ func TestEntryScript_DisablesIPv6OnDataVeths(t *testing.T) {
 // rejects the seg6local End.DT4 route's vrftable attribute with EPERM unless
 // net.vrf.strict_mode=1 is set before the VRF device is created and FRR loads
 // config, and rp_filter=2 (the default in some netns, e.g. colima VMs) drops
-// SRv6-decapsulated VPN packets. Both must be set before supervisord starts.
+// SRv6-decapsulated VPN packets. Both must be set before supervisord starts;
+// since the vrf module may load only once the VRF device is instantiated,
+// strict_mode is re-asserted after the Vrf100 wait loop.
 func TestEntryScript_VRFPrereqSysctls(t *testing.T) {
 	tt := mustGenerate(t, topo.Options{Spines: 1, Leaves: 1, SRv6: true})
 	dir := t.TempDir()
@@ -717,6 +719,19 @@ func TestEntryScript_VRFPrereqSysctls(t *testing.T) {
 	supIdx := strings.Index(script, "/usr/local/bin/supervisord")
 	if sysIdx < 0 || supIdx < 0 || sysIdx > supIdx {
 		t.Error("strict_mode/rp_filter must be set before supervisord starts")
+	}
+
+	// The vrf module (and thus /proc/sys/net/vrf) only exists once the
+	// VRF device is instantiated, so the early write can fail on a fresh
+	// host. strict_mode must be re-asserted after the Vrf100 wait loop,
+	// where the module is provably loaded.
+	loopIdx := strings.Index(script, "Waiting for Linux kernel to instantiate Vrf100")
+	lastSysIdx := strings.LastIndex(script, "sysctl -w net.vrf.strict_mode=1")
+	if loopIdx < 0 {
+		t.Fatal("entry script missing Vrf100 wait loop")
+	}
+	if lastSysIdx < loopIdx {
+		t.Error("strict_mode must be re-asserted after the Vrf100 wait loop")
 	}
 }
 
