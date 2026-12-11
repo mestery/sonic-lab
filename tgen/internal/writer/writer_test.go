@@ -696,6 +696,18 @@ func TestEntryScript_VRFPrereqSysctls(t *testing.T) {
 		t.Error("entry script must sweep existing interfaces for rp_filter")
 	}
 
+	// The data veths must keep rp_filter on: the raw ethN copy of every
+	// front-panel packet has to be dropped by reverse-path filtering (the
+	// IPv4 twin of #45's double delivery). The reset must run after the
+	// rp_filter=0 sweep, or the sweep would undo it.
+	resetIdx := strings.Index(script, "net.ipv4.conf.$iface.rp_filter=2")
+	sweepIdx := strings.Index(script, "/proc/sys/net/ipv4/conf/*/rp_filter")
+	if resetIdx < 0 {
+		t.Error("entry script must re-set rp_filter=2 on data-plane veths")
+	} else if sweepIdx < 0 || resetIdx < sweepIdx {
+		t.Error("data-veth rp_filter reset must come after the rp_filter=0 sweep")
+	}
+
 	// Must run before supervisord starts SONiC — and thus before the
 	// kernel VRF device is created and before FRR loads config.
 	sysIdx := strings.Index(script, "net.vrf.strict_mode=1")
