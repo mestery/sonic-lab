@@ -709,8 +709,11 @@ func TestEntryScript_VRFPrereqSysctls(t *testing.T) {
 	}
 
 	// Must run before supervisord starts SONiC — and thus before the
-	// kernel VRF device is created and before FRR loads config.
-	sysIdx := strings.Index(script, "net.vrf.strict_mode=1")
+	// kernel VRF device is created and before FRR loads config. Search
+	// for the full command: the bare "net.vrf.strict_mode=1" also
+	// appears in the comment above it, which would make this check
+	// pass no matter where the command sits.
+	sysIdx := strings.Index(script, "sysctl -w net.vrf.strict_mode=1")
 	supIdx := strings.Index(script, "/usr/local/bin/supervisord")
 	if sysIdx < 0 || supIdx < 0 || sysIdx > supIdx {
 		t.Error("strict_mode/rp_filter must be set before supervisord starts")
