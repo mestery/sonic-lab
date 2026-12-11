@@ -349,6 +349,15 @@ func (w *Writer) writeEntryScript() error {
 	# the netns default is rp_filter=2 (e.g. some colima VMs) the
 	# decapsulated VPN packets are dropped. New interfaces inherit
 	# default=0; sweep the ones that already exist. See issue #49.
+	#
+	# Not gated on SRv6: the entry script is one template, and the
+	# settings are inert outside SRv6 labs. strict_mode's only
+	# observable effect is refusing a second VRF on an in-use routing
+	# table (EBUSY), and a lab defines at most one VRF (Vrf100, SRv6
+	# leaves only); and the data-veth reset below restores the
+	# pre-sweep rp_filter drop on ethN, so non-SRv6 data-plane
+	# forwarding is unchanged from before this block existed (eth0 is
+	# management-only, not a forwarding path).
 	sysctl -w net.vrf.strict_mode=1 2>/dev/null || true
 	# Read the value back: net.vrf.strict_mode only exists once the vrf
 	# module is loaded, so the write above can fail silently on a fresh
