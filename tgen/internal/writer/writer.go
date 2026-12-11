@@ -893,16 +893,23 @@ func (w *Writer) writeSRv6Routes() error {
 		// The device clause is mandatory: the kernel rejects an IPv6 route
 		// that has neither a gateway nor an output device ("RTNETLINK
 		// answers: No such device"), and a seg6 encap route has no
-		// gateway. Beyond satisfying that check, the named device does
-		// not affect forwarding: the outer dst (remote SID) falls within
-		// the remote locator /64 advertised via BGP, and seg6_output_core()
-		// re-runs ip6_route_output on the encapsulated header with
-		// flowi6.oif = 0, so the outer packet — its forwarding and its
-		// source address, which is chosen from that lookup's device — are
-		// determined by that lookup (BGP ECMP nexthops included), not by
-		// the device named here. Verified on Linux 6.8: identical
-		// encapsulated traffic reaches the peer with "dev Loopback0" and
-		// with the transit interface.
+		// gateway. The named device does influence the outer source
+		// address: seg6_output_core() runs seg6_do_srh() before it re-runs
+		// the lookup, and seg6_do_srh_encap() picks the source with
+		// set_tun_src() from the device of this route's dst
+		// (skb_dst(skb)->dev) — Loopback0 here — so the outer packet is
+		// sourced from the switch's BGP-advertised VTEP address. The
+		// re-lookup decides only the forwarding path: the outer dst
+		// (remote SID) falls within the remote locator /64 advertised via
+		// BGP, and seg6_output_core() re-runs ip6_route_output on the
+		// encapsulated header with flowi6.oif = 0, so the path (BGP ECMP
+		// nexthops included) comes from that lookup, not from the device
+		// named here. Verified on Linux 6.8: identical encapsulated
+		// traffic reaches the peer with "dev Loopback0" and with the
+		// transit interface — forwarding is unaffected either way. The
+		// lab's transit interfaces carry no global address; naming a
+		// device that does would let it win source selection
+		// (IPV6_PREFER_SRC_PUBLIC), so keep Loopback0.
 		//
 		// Loopback0 is used because the generator cannot name a unique
 		// transit interface per prefix in ring/spine-leaf topologies, where
