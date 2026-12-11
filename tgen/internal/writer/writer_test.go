@@ -414,8 +414,8 @@ func TestSRv6_SharedRT(t *testing.T) {
 			t.Errorf("%s: missing per-ASN route-distinguisher 'rd vpn export %d:100'", sw.Name, sw.ASN)
 		}
 		// Every non-spine gets a distinct static VRF router-id derived
-		// from its overlay IPv4 address (issue #49).
-		wantRID := strings.TrimSuffix(sw.OverlayIPv4, "/24")
+		// from its ASN (issue #49).
+		wantRID := topo.OverlayIPv4HostForASN(sw.ASN)
 		if !strings.Contains(cfg, "bgp router-id "+wantRID) {
 			t.Errorf("%s: missing static 'bgp router-id %s' in VRF instance", sw.Name, wantRID)
 		}

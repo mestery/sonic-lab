@@ -801,10 +801,12 @@ func (w *Writer) generateFRRConfig(sw topo.Switch) string {
 		// rewrite the instance while routes are still converging, leaving
 		// the L3VPN import/export broken (issue #49). A fixed router-id
 		// keeps the instance stable. The value is the switch's overlay
-		// IPv4 address: deterministic and unique per ASN, and valid here
-		// because this instance is IPv4 — the global BGP instance is
-		// IPv6-only and must not carry a router-id.
-		sb.WriteString(fmt.Sprintf(" bgp router-id %s\n", strings.TrimSuffix(sw.OverlayIPv4, "/24")))
+		// IPv4 host address — derived from the ASN, so no parsing of
+		// sw.OverlayIPv4 — and distinct across the generator's ASN
+		// range (see OverlayIPv4HostForASN for the modulo-255 caveat).
+		// Valid here because this instance is IPv4: the global BGP
+		// instance is IPv6-only and must not carry a router-id.
+		sb.WriteString(fmt.Sprintf(" bgp router-id %s\n", topo.OverlayIPv4HostForASN(sw.ASN)))
 		sb.WriteString(" address-family ipv4 unicast\n")
 		sb.WriteString("  redistribute connected\n")
 		sb.WriteString("  sid vpn export auto\n")

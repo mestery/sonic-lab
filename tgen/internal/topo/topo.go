@@ -205,18 +205,28 @@ func SidAddrForASN(asn int) string {
 	return fmt.Sprintf("fd00:0:0:%x::100", asn)
 }
 
-// OverlayIPv4ForASN returns a deterministic IPv4 /24 address for the
-// switch's VRF overlay interface. The second octet is the ASN offset from
-// 65000, reduced modulo 255 into a positive residue and shifted into 1..255,
-// so every switch gets a unique, always-valid /24 for any ASN. (The old fixed
+// OverlayIPv4HostForASN returns the host part (no prefix length) of the
+// deterministic IPv4 overlay address for the switch's VRF interface:
+// 192.168.<octet>.1, where the second octet is the ASN offset from 65000,
+// reduced modulo 255 into a positive residue and shifted into 1..255. The
+// positive modulo keeps the octet valid even when the ASN is below the
+// 65000 base, since Go's % keeps the dividend's sign. (The old fixed
 // base asn-65100+1 produced negative octets — invalid addresses — for
 // topologies like ring/mesh whose ASNs start below 65100, which silently left
 // the VRF overlay interface unaddressed and the L3VPN with nothing to
-// advertise.) The positive-modulo keeps the octet valid even when the ASN is
-// below the 65000 base, since Go's % keeps the dividend's sign.
-func OverlayIPv4ForASN(asn int) string {
+// advertise.) Uniqueness holds within one modulo cycle — ASNs 255 apart map
+// to the same octet — and the generator's ASN assignments (65000+i for
+// spines and ring/mesh nodes, 65100+l for leaves) stay well inside a single
+// cycle, so no two switches produced by this tool collide.
+func OverlayIPv4HostForASN(asn int) string {
 	offset := ((asn-65000)%255+255)%255 + 1
-	return fmt.Sprintf("192.168.%d.1/24", offset)
+	return fmt.Sprintf("192.168.%d.1", offset)
+}
+
+// OverlayIPv4ForASN returns OverlayIPv4HostForASN as a /24 address for the
+// switch's VRF overlay interface.
+func OverlayIPv4ForASN(asn int) string {
+	return OverlayIPv4HostForASN(asn) + "/24"
 }
 
 // Generate builds a Topology from the given Options.
